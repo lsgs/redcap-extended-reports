@@ -71,8 +71,9 @@ class ExtendedReports extends AbstractExternalModule
             }
 
         } else if (PAGE == 'DataExport/data_export_ajax.php') {
-            // exporting a report - get the export files (only csvraw and csvlabel export option gets any manipulation)
             \UIState::saveUIStateValue('', 'export_dialog', 'returnBlankForGrayFormStatus', intval($_POST['returnBlankForGrayFormStatus']));
+            // exporting a report - get the export files (only csvraw and csvlabel export option gets any manipulation)
+/* removed v2.5.0
             $report = new Report($project_id, intval($this->report_id), $this);
             if ($report->is_extended && (\htmlspecialchars($_POST['export_format'], ENT_QUOTES)==='csvraw' || \htmlspecialchars($_POST['export_format'], ENT_QUOTES)==='csvlabels')) {
                 if(!isset($_GET['extended_report_hook_bypass'])) {
@@ -80,6 +81,7 @@ class ExtendedReports extends AbstractExternalModule
                     $this->exitAfterHook();
                 }
             }
+*/
 
         } else if (isset($_POST['report_id']) && (PAGE == 'DataExport/report_copy_ajax.php' || PAGE == 'DataExport/report_delete_ajax.php')) {
             // copying or deleting a report
@@ -110,6 +112,12 @@ class ExtendedReports extends AbstractExternalModule
             if ($this->getUser()->isSuperUser()) $this->includeSqlOption(true); 
             $this->includeReshapeOptions(new Report($project_id, 0, $this));
 
+            $view_option = $this->getSystemSetting('default-view-permission');
+            $edit_option = $this->getSystemSetting('default-edit-permission');
+            if (!empty($view_option) && !empty($view_option)) {
+                $this->setDefaultPermissionsOption($view_option, $edit_option);
+            }
+
         } else if (isset($_GET['addedit']) && isset($_GET['report_id'])) {
             // edit existing report
             $report = new Report(intval($project_id), intval($_GET['report_id']), $this);
@@ -130,6 +138,12 @@ class ExtendedReports extends AbstractExternalModule
                 });
             </script>
             <?php
+            $report = new Report(intval($project_id), intval($_GET['report_id']), $this);
+
+            if ($report->is_extended) {
+                $this->initializeJavascriptModuleObject();
+                $this->exportDialogJavaScript($report->report_id);
+            }
 
         } else {
             // live filters for 'ALL' report / set default selection for returnBlankForGrayFormStatus in export dialog
@@ -165,7 +179,7 @@ class ExtendedReports extends AbstractExternalModule
             }
             if (count($extendedReports)) {
                 $this->initializeJavascriptModuleObject();
-                $jsObject = $this->framework->getJavascriptModuleObjectName();
+                $jsObject = $this->getJavascriptModuleObjectName();
                 ?>
                 <script type="text/javascript">
                     $(window).on('load', function(){
@@ -230,7 +244,133 @@ class ExtendedReports extends AbstractExternalModule
                     });
                 </script>
                 <?php
+                $this->exportDialogJavaScript(0);
             }
+        }
+    }
+
+    protected function exportDialogJavaScript(int $report_id) {
+        $jsObjectName = $this->getJavascriptModuleObjectName();
+        ?>
+        <script type="text/javascript">
+            $(function() {
+                let module = <?=$jsObjectName?>;
+                module.extrpts = (module.extrpts === undefined) ? [] : module.extrpts;
+                module.report_id = <?= $report_id ?>;
+                module.is_extended_report = false;
+                module.export_format = '';
+                module.original_doc_id = null;
+                module.download_link = null;
+                module.send_it_tr = null;
+                module.spinner = '<i id="em-extrpt-spinner" class="fa-solid fa-spinner fa-spin fs24" title="Applying extended report options></i>';
+
+                module.download_dialog_open = function() {
+                    module.export_format = $('input[name="export_format"]:checked').val();
+                    console.log('Report export (id, format, isextended):', [module.report_id, module.export_format, module.is_extended_report]);
+                    if (!module.is_extended_report) {
+                        console.log('not an extended report, no further action required');
+                        return;
+                    }
+                    if (module.export_format!=='csvraw' && module.export_format!=='csvlabels') {
+                        console.log('not a csv raw/labels export, no further action required');
+                        return;
+                    }
+                    module.get_extended_report_export();
+                };
+
+                module.get_extended_report_export = function() {
+                    module.extended_export_start();
+                    module.ajax('do_extended_report', [module.report_id, module.export_format, module.original_doc_id]).then(function(response) {
+                        if (Number.isInteger(response) && response > 0) {
+                            // replace original doc id with new id in download link
+                            const url = new URL(module.download_link.attr('href'), window.location.origin);
+                            url.searchParams.set('id', response);
+                            module.download_link.attr('href', url.toString());
+
+                            // replace references to original doc id in send-it function calls (if enabled)
+                            if (module.send_it_tr) {
+                                $('#sendit_'+module.original_doc_id).attr('id', 'sendit_'+response);
+                                const send_it_display = $('a[onclick^="displaySendItExportFile('+module.original_doc_id+')"');
+                                $(send_it_display).attr('onclick', 'displaySendItExportFile('+response+')"')
+                                const send_it_popup = $('a[onclick^="popupSendIt('+module.original_doc_id+',"]');
+                                $(send_it_popup).attr('onclick', 'displaySendItExportFile('+response+')"]')
+                            }
+                        } else {
+                            throw new Error(response);
+                        }
+                    }).catch(function(err) {
+                        simpleDialog("<p>An error occurred when applying the extended properties of this report.</p><ul><li>"+err+"</li></ul><p>The standard version of the report is available for download.</p>", "Export Error");
+                    }).finally(
+                        module.extended_export_complete
+                    );
+                };
+
+                module.extended_export_start = function() {
+                    // hide download link and send-it, show spinner
+                    module.download_link = $('a[href*="route=FileRepositoryController:download"]');
+                    module.send_it_tr = $(module.download_link).closest('table').find('tr').eq(2);
+                    $(module.download_link).after(module.spinner);
+                    $(module.download_link).hide();
+                    $(module.send_it_tr).hide();
+                };
+
+                module.extended_export_complete = function() {
+                    // remove spinner, show download link and send-it
+                    $('#em-extrpt-spinner').remove();
+                    $(module.download_link).show();
+                    $(module.send_it_tr).show();
+                };
+                
+                module.init = function() {
+                    if (module.report_id) {
+                        // on view report page of extended report
+                        module.is_extended_report = true;
+                    } else {
+                        // on report list page - need function to capture report exported and whether extended
+                        $('button.data_export_btn').on('click', function() {
+                            module.report_id = $(this).closest('tr').attr('reportid');
+                            // is the report selected for export an extended report?
+                            module.is_extended_report = module.extrpts.some(rpt => rpt.id == module.report_id);
+                        });
+                    }
+
+                    $('body').on('dialogopen', function(event){
+                        if (event.target.innerHTML && event.target.innerHTML.includes('route=FileRepositoryController:download')) {
+                            const content = event.target.innerHTML;
+                            const regex = /route=FileRepositoryController:download&(?:amp;)?id=(\d+)"/;
+                            const match = content.match(regex);
+                            if (match[1]) {
+                                module.original_doc_id = match[1];
+                                module.download_dialog_open();
+                            } else {
+                                console.log('could not find download link with doc id in dialog html');
+                            }
+                        }
+                    });
+                };
+
+                $(document).ready(function() {
+                    module.init();
+                });
+            });
+        </script>
+        <?php
+    }
+
+    public function redcap_module_ajax(mixed $action, mixed $payload, $project_id, $record, $instrument, $event_id, $repeat_instance, $survey_hash, $response_id, $survey_queue_hash, $page, $page_full, $user_id, $group_id) {
+        try {
+            if ($action !== 'do_extended_report') throw new \Exception('Invalid action');
+            $report_id = intval($payload[0]);
+            $export_format = $this->escape($payload[1]);
+            $doc_id = intval($payload[2]);
+
+            $report = new Report(intval($project_id), $report_id, $this);
+
+            $csvDelimiter = $decimalCharacter = $liveFilterLogic = $liveFilterGroupId = $liveFilterEventId = "";
+
+            return $report->convertExportFile($doc_id, $export_format, $csvDelimiter, $decimalCharacter, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId); 
+        } catch (\Throwable $th) {
+            return $th->getMessage();
         }
     }
 
@@ -399,6 +539,38 @@ class ExtendedReports extends AbstractExternalModule
         <?php
     }
 
+    protected function setDefaultPermissionsOption(?string $view_option, ?string $edit_option): void {
+        $view_switch_to_custom = ($view_option==='cust' || $view_option==='hide') ? 1 : 0;
+        $view_hide_all_users = ($view_option==='hide') ? 1 : 0;
+        $edit_switch_to_custom = ($edit_option==='cust' || $edit_option==='hide') ? 1 : 0;
+        $edit_hide_all_users = ($edit_option==='hide') ? 1 : 0;
+        ?>
+        <script type="text/javascript">
+            $(document).ready(function() {
+                const view_switch_to_custom = <?= $view_switch_to_custom ?>;
+                const view_hide_all_users = <?= $view_hide_all_users ?>;
+                const edit_switch_to_custom = <?= $edit_switch_to_custom ?>;
+                const edit_hide_all_users = <?= $edit_hide_all_users ?>;
+
+                if (view_switch_to_custom) {
+                    $('input[name="user_access_radio"][value="SELECTED"]').trigger('click');
+                }
+                if (edit_switch_to_custom) {
+                    $('input[name="user_edit_access_radio"][value="SELECTED"]').trigger('click');
+                }
+                if (view_hide_all_users) {
+                    $('input[name="user_access_radio"][value="SELECTED"]').closest('td').children('div').not(':last').hide();
+                }
+                if (edit_hide_all_users) {
+                    $('input[name="user_edit_access_radio"][value="SELECTED"]').closest('td').children('div').not(':last').hide();
+                }
+
+                $('input[name="__TITLE__"]').trigger('focus');
+            });
+        </script>
+        <?php
+    }
+
     /** 
      * Look up what the next report id will be in the redcap_reports table
      */
@@ -422,6 +594,7 @@ class ExtendedReports extends AbstractExternalModule
 
         $rptConfig = $this->getSubSettings('report-config');
         $hasEMConfig = false;
+        $idx = 0;
         foreach($rptConfig as $idx => $rpt) {
             if ($rpt['report-id']==$report_id) {
                 $hasEMConfig = true;
@@ -544,6 +717,7 @@ class ExtendedReports extends AbstractExternalModule
     protected function deleteReport($report_id) {
         $rptConfigs = $this->getSubSettings('report-config');
         $found = false;
+        $erIdx = 0;
         foreach($rptConfigs as $erIdx => $rpt) {
             if ($rpt['report-id']==$report_id) {
                 $found = true;

@@ -409,6 +409,8 @@ class Report
     }
 
     /**
+     * @deprecated 2.5.0 Replaced with convertExportFile() 
+     * 
      * exportReport($extendedAttributes)
      * 
      * OK - this is a bit complicated!
@@ -548,7 +550,35 @@ class Report
         header('Content-Type: application/json');
         print \json_encode_rc(array('title'=>$dialog_title, 'content'=>$dialog_content));
     }
-    
+
+    /**
+     * convertExportFile()
+     * 
+     * Replaces exportReport() from v2.5.0...
+     * > export of unreshaped report has occurred and download dialog content has been returned to client
+     * > on dialogopen we hide the download link and show a spinner
+     * > we have grabbed the download link/docid and done an ajax request
+     * > we now need to generate a new file with the sql results or reshaped content ...
+     * > ... and return a new download link/doc_id to the client, then replace spinner with download icon
+     */
+    public function convertExportFile(int $original_doc_id, string $export_format, string $csv_delimiter, string $decimal_character, string $liveFilterLogic, string $liveFilterGroupId, string $liveFilterEventId) {
+        list($data_content, $num_records_returned) = $this->doExtendedReport($export_format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId, $original_doc_id, $csv_delimiter, $decimal_character); 
+
+        $sql = "select docs_name from redcap_docs where docs_id = ?";
+        $q = $this->module->query($sql, [$original_doc_id]);
+        $csv_filename = $q->fetch_assoc($q)['docs_name'];
+
+        $data_content = trim($data_content);
+        $data_edoc_id = \DataExport::storeExportFile($csv_filename, $data_content, true, false);
+
+        if ($data_edoc_id>0) {
+            \REDCap::logEvent('External Module: Extended Reports',"Extended properties applied to report output doc_id=$original_doc_id: new doc_id=$data_edoc_id");
+            return $data_edoc_id;
+        } else {
+            throw new \Exception('Could not store converted export file');
+        }
+    }
+
     public function readReportAttr($report_id) {
         $sql = 'select r.*, group_concat(f.field_name order by f.field_order) as fields from redcap_reports r inner join redcap_reports_fields f on r.report_id=f.report_id where r.report_id=? ';
         $q = $this->module->query($sql, [intval($report_id)]); 
@@ -577,7 +607,7 @@ class Report
             if ($this->reshape_instance!=='cols') {
                 $this->report_attr['combine_checkbox_values'] = 1;
             }
-            list($rows, $headers, $hasSplitCbOrInstances) = $this->doReshapedReport($format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId);
+            list($rows, $headers, $hasSplitCbOrInstances) = $this->doReshapedReport($format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId, $doc_id);
         }
 
         if (is_array($rows)) {
@@ -781,7 +811,7 @@ class Report
         return array($filteredRows, $headers, false);
     }
 
-    protected function doReshapedReport($format, $liveFilterLogic='', $liveFilterGroupId='', $liveFilterEventId='') {
+    protected function doReshapedReport($format, $liveFilterLogic='', $liveFilterGroupId='', $liveFilterEventId='', $doc_id=null) {
         global $Proj, $user_rights;
 
         if (defined('USERID') && empty($user_rights)) { // e.g. api exports
@@ -789,8 +819,13 @@ class Report
         }
         $isPublicReport = \DataExport::isPublicReport();
 
-        $report_data = self::getReport($this->report_id, $format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId); // note \REDCap::getReport() does not work for superusers when impersonating
-
+        if (is_null($doc_id)) {
+            // no doc_id provided - read unreshaped data
+            $report_data = self::getReport($this->report_id, $format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId); // note \REDCap::getReport() does not work for superusers when impersonating
+        } else {
+            // doc_id provided - read export data from file and convert to 'array' return format
+            $report_data = $this->getReportDataFromFile($doc_id, $format);
+        }
         // work our what our reshaped colmns are and thereby the way to reference the report data array for each reshaped row
         $headers = $params = array();
         $eventUniqueNames = \REDCap::getEventNames(true);
@@ -1168,6 +1203,206 @@ class Report
             }
         }
         return array($rows, $headers, $hasSplitCbOrInstances);
+    }
+
+    /**
+     * getReportDataFromFile()
+     * Read export csv file contents and convert to return format 'array' form
+     * @param int $doc_id
+     * @param string $export_format
+     * @return array
+     */
+    protected function getReportDataFromFile(int $doc_id, string $export_format): array {
+        global $edoc_storage_option, $Proj;
+
+        if (!($export_format==='csvraw' || $export_format==='csvlabels')) {
+            throw new \Exception ("Unexpected export format ".$this->module->escape($export_format));
+        }
+
+        $return_array = array();
+
+        // this code similar to SendIt::renderDownloadPage for reading stored file contents
+        $sql = "SELECT d.docs_id, em.stored_name, em.doc_name, em.doc_size, em.gzipped
+                FROM redcap_docs d
+                INNER JOIN redcap_docs_to_edocs de USING(docs_id)
+                INNER JOIN redcap_edocs_metadata em USING(doc_id)
+                WHERE d.docs_id=? AND d.project_id=? and d.export_file=1";
+        $result = $this->module->query($sql, [$doc_id, $this->project_id]);
+
+        if (db_num_rows($result)) {
+            // Set file attributes in array
+            $row = db_fetch_assoc($result);
+            $stored_name = $row['stored_name'];
+            $doc_name = $row['doc_name'];
+            $doc_size = $row['doc_size'];
+            $gzipped = $row['gzipped'];
+        } else {
+            throw new \Exception('doc id not found');
+        }
+
+        // copy the export file from where its stored to a temp file
+        $temp_copy = APP_PATH_TEMP . $stored_name;
+
+        if ($edoc_storage_option == '0' || $edoc_storage_option == '3') {
+            // Retrieve from EDOC_PATH location (LOCAL STORAGE)
+            $stored_file = EDOC_PATH . \Files::getLocalStorageSubfolder($this->project_id, true) . $stored_name;
+            if (!copy($stored_file, $temp_copy)) {
+                throw new \Exception ("Failed to copy stored file to temp path");
+            }
+
+        } elseif ($edoc_storage_option == '2') {
+            // S3
+            try {
+                $s3 = \Files::s3client();
+                $object = $s3->getObject(array('Bucket'=>$GLOBALS['amazon_s3_bucket'], 'Key'=>$stored_name, 'SaveAs'=>$temp_copy));
+            } catch (\Aws\S3\Exception\S3Exception $e) {
+                throw new \Exception ("Failed to copy S3 stored file to temp path");
+            }
+
+        } elseif ($edoc_storage_option == '4') {
+            // Azure
+            $blobClient = new \AzureBlob();
+            $file_content = $blobClient->getBlob($stored_name);
+            file_put_contents($temp_copy, $file_content);
+
+        } elseif ($edoc_storage_option == '5') {
+            // Google
+            $googleClient = \Files::googleCloudStorageClient();
+            $bucket = $googleClient->bucket($GLOBALS['google_cloud_storage_api_bucket_name']);
+            $googleClient->registerStreamWrapper();
+            $contents = file_get_contents('gs://'.$GLOBALS['google_cloud_storage_api_bucket_name'].'/'.($GLOBALS['google_cloud_storage_api_use_project_subfolder'] ? $this->project_id.'/': '').$stored_name);
+            file_put_contents($temp_copy, $contents);
+
+        } elseif ($edoc_storage_option == '1') {
+            //Download using WebDAV
+            if (!include APP_PATH_WEBTOOLS . 'webdav/webdav_connection.php') throw new \Exception("ERROR: Could not read the file \"".APP_PATH_WEBTOOLS."webdav/webdav_connection.php\"");
+            $wdc = new \WebdavClient();
+            $wdc->set_server($webdav_hostname);
+            $wdc->set_port($webdav_port); $wdc->set_ssl($webdav_ssl);
+            $wdc->set_user($webdav_username);
+            $wdc->set_pass($webdav_password);
+            $wdc->set_protocol(1); //use HTTP/1.1
+            $wdc->set_debug(false);
+            if (!$wdc->open()) {
+                throw new \Exception("{$lang['global_01']}{$lang['colon']} {$lang['sendit_39']}");
+            }
+            $http_status = $wdc->get($webdav_path . $stored_name, $contents); //$contents is produced by webdav class
+            $wdc->close();
+            file_put_contents($temp_copy, $contents);
+        }
+
+        // GZIP decode the file (if is encoded)
+        if ($gzipped) {
+            list ($contents, $nothing) = gzip_decode_file(file_get_contents($temp_copy));
+            file_put_contents($temp_copy, $contents);
+        }
+
+
+        $csv_array = \FileManager::readCSV($temp_copy, null, 'auto'); // auto-detect delimiter from original doc
+
+        // convert to assoc array with field names as headers, not labels (which may not be unique, e.g. "Complete?")
+        $csv_array_assoc = array(); //\FileManager::csvToAssociativeArray($csv_array);
+		$header_row = array_shift($csv_array);
+		foreach($csv_array as $row) {
+            if (count($header_row) != count($row)) continue; // Make sure have same number of elements
+			//$csv_array_assoc[] = array_combine($headers, $row); // can't array_combine because duplicate column headers get collapsed
+            $assoc = array();
+            foreach ($header_row as $index => $header) {
+                while (array_key_exists($header, $assoc)) {
+                    $header .= " ";
+                }
+                $assoc[$header] = $row[$index];
+            }
+            $csv_array_assoc[] = $assoc;
+		}
+
+        if (empty($csv_array_assoc)) throw new \Exception('Failed to read standard export file');
+        
+        $this->readReportAttr($this->report_id);
+        
+        $row_keys = array_keys($csv_array_assoc[0]);
+        $pk_field = $row_keys[0];
+
+        if ($export_format==='csvlabels') {
+            $is_raw = false;
+            $event_key = 'Event Name';
+            $instrument_key = 'Repeat Instrument';
+            $instance_key = 'Repeat Instance';
+            $cb_separator = '(choice=';
+            $events = array_flip(\REDCap::getEventNames(false, false, null));
+            $forms = array();
+            foreach ($Proj->metadata as $field) {
+                if (!empty($field['form_menu_description'])) {
+                    $forms[$field['form_menu_description']] = $field['form_name'];
+                }
+            }
+        } else {
+            $is_raw = true;
+            $event_key = 'redcap_event_name';
+            $instrument_key = 'redcap_repeat_instrument';
+            $instance_key = 'redcap_repeat_instance';
+            $cb_separator = '___';
+        }
+        
+        foreach ($csv_array_assoc as $row) {
+            $this_record = $row[$pk_field];
+
+            if (isset($row[$event_key])) {
+                if ($is_raw) {
+                    $this_event_id = \REDCap::getEventIdFromUniqueEvent($row[$event_key]);
+                } else {
+                    $this_event_id = $events[$row[$event_key]];
+                }
+                unset($row[$event_key]);
+            } else {
+                $this_event_id = $Proj->firstEventId;
+            }
+
+            // convert checkboxes from col-per-choice to array
+            foreach ($row as $field_name => $field_value) {
+                if (str_contains($field_name, $cb_separator)) {
+                    list($cb_name, $cb_val) = explode($cb_separator, $field_name); // cbvar___1 => cbvar[1] / "CB Var (choice=1)" => "CB Var"[1]
+                    $cb_val = trim($cb_val, ')');
+                    if (!is_array($row[$cb_name])) {
+                        $row[$cb_name] = array();
+                    }
+                    $row[$cb_name][$cb_val] = $field_value;
+                    unset($row[$field_name]);
+                }
+            }
+
+            if (isset($row[$instance_key]) && $row[$instance_key] > 0) {
+                $this_repeat_instrument = $row[$instrument_key];
+                $this_repeat_instance = $row[$instance_key];
+                unset($row[$instrument_key]);
+                unset($row[$instance_key]);
+
+                // make data row always with field names even for csvlabels export (nb. can't just look field names from labels because labels not necessarily unique)
+                $this_row_fields = array_values($this->report_attr['fields']);
+                $this_row_values = array_values($row);
+                $this_row = array_combine($this_row_fields, $this_row_values);
+
+                $return_array[$this_record]['repeat_instances'][$this_event_id][$this_repeat_instrument][$this_repeat_instance] = $this_row;
+
+            } else {
+                if (isset($row[$instance_key])) {
+                    unset($row[$instrument_key]);
+                    unset($row[$instance_key]);
+                }
+
+                // make data row always with field names even for csvlabels export (nb. can't just look field names from labels because labels not necessarily unique)
+                $this_row_fields = array_values($this->report_attr['fields']);
+                $this_row_values = array_values($row);
+                $this_row = array_combine($this_row_fields, $this_row_values);
+
+                $return_array[$this_record][$this_event_id] = $this_row;
+            }
+        }
+
+        // Now remove file from temp directory
+        unlink($temp_copy);
+
+        return $return_array;
     }
 
     protected function makeTH($th, $thRow, $numThRows) {

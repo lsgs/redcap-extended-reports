@@ -8,10 +8,14 @@ Luke Stevens, Murdoch Children's Research Institute https://www.mcri.edu.au
 ## Summary of Functionality
 
 Provides some extensions & additional functionality for REDCap's built-in Data Exports & Reports functionality.
-- Row per record output for reports with longitudinal data or data from repeating instruments.
-- Custom SQL report view and CSV export (including via API). Administrator-only set up.
-- Adds live filter options for "All Data" report (A) on My Reports & Exports (report list) page
-- Action tag `@REPORT-LABEL='...'` for specifying alternative field label for reports and exports
+* Row per record output for reports with longitudinal data or data from repeating instruments.
+* Custom SQL report view and CSV export (including via API). Administrator-only set up.
+* Adds live filter options for "All Data" report (A) on My Reports & Exports (report list) page.
+* Action tag `@REPORT-LABEL='...'` for specifying alternative field label for reports and exports.
+* Adds persistence of the "Export blank values for gray Form Status?" option selected (i.e. the previous selection is remembered).
+* Adds **system-level** settings for default User Access options ("View Access" and "Edit Access") for new reports:
+ * Custom ("All users" permitted)
+ * Custom ("All users" hidden)
 
 ********************************************************************************
 ## Row-Per-Record Reshaping
@@ -79,7 +83,7 @@ SQL reports can be created and have their SQL edited only by REDCap administrato
 ## Limitations
 
 1. Reshaping is not applied to stats package exports (R, Stata, SAS and SPSS all have built-in commands for the reshaping operation). Stats package exports are performed with no modification.
-2. SQL reports exports are limited to CSV raw/label formats only, not with stats package syntax files, nor as ODM XML.
+2. SQL reports exports are limited to CSV raw/label formats only, not for stats package or ODM XML exports.
 3. The custom report processing is not able to be injected when a report is run for the purpose of a smart variable parameter, e.g. `[aggregate-count:record_id:R-123ABCDEFG]`. Consequently rows returned will be in a report's unreshaped form, and will be empty for SQL reports.
 
 ********************************************************************************
