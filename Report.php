@@ -1365,7 +1365,8 @@ class Report
                 $this_event_id = $Proj->firstEventId;
             }
 
-            // convert checkboxes from col-per-choice to array
+            // convert checkboxes from col-per-choice to array, ensuring the single combined field for checkbox stays in its place
+            $converted_row = array();
             foreach ($row as $field_name => $field_value) {
                 if (str_contains($field_name, $cb_separator)) {
                     list($cb_name, $cb_val) = explode($cb_separator, $field_name); // cbvar___1 => cbvar[1] / "CB Var (choice=1)" => "CB Var"[1]
@@ -1373,33 +1374,34 @@ class Report
                     if (!is_array($row[$cb_name])) {
                         $row[$cb_name] = array();
                     }
-                    $row[$cb_name][$cb_val] = $field_value;
-                    unset($row[$field_name]);
+                    $converted_row[$cb_name][$cb_val] = $field_value;
+                } else {
+                    $converted_row[$field_name] = $field_value;
                 }
             }
 
             $this_repeat_instrument = null;
             $this_repeat_instance = null;
-            if (isset($row[$instance_key])) {
-                if ($row[$instance_key] > 0) {
-                    $this_repeat_instance = $row[$instance_key];
+            if (isset($converted_row[$instance_key])) {
+                if ($converted_row[$instance_key] > 0) {
+                    $this_repeat_instance = $converted_row[$instance_key];
                     if ($is_raw) {
-                        $this_repeat_instrument = $row[$instrument_key];
+                        $this_repeat_instrument = $converted_row[$instrument_key];
                     } else {
-                        $this_repeat_instrument = $forms[$row[$instrument_key]];
+                        $this_repeat_instrument = $forms[$converted_row[$instrument_key]];
                     }
                 }
-                unset($row[$instrument_key]);
-                unset($row[$instance_key]);
+                unset($converted_row[$instrument_key]);
+                unset($converted_row[$instance_key]);
             }
             
             $this_row = array();
             if ($is_raw) {
-                $this_row = $row;
+                $this_row = $converted_row;
             } else {
                 foreach ($this->report_attr['fields'] as $fidx => $field_name) {
-                    if ($fidx >= count($row)) break; // quit once reached fields only used for filter/sort
-                    $this_row[$field_name] = array_values($row)[$fidx]; 
+                    if ($fidx >= count($converted_row)) break; // quit once reached fields only used for filter/sort
+                    $this_row[$field_name] = array_values($converted_row)[$fidx]; 
                 }
             }
             
@@ -1862,7 +1864,7 @@ class Report
                     $outValue = $this->makeChoiceDisplayHtml($val, $choices);
                     break;
                 case 'csvlabels':
-                    $outValue = (array_key_exists($val, $choices)) ? $choices[$val] : $val; // key won't exist for concat instances cols
+                    $outValue = (array_key_exists($val, $choices)) ? $choices[$val] : $val; // key won't exist for concat instances cols or labels export read from file
                     break;
                 default:
                     $outValue = $val;
