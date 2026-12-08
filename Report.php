@@ -564,6 +564,8 @@ class Report
     public function convertExportFile(int $original_doc_id, string $export_format, string $csv_delimiter, string $decimal_character, string $liveFilterLogic, string $liveFilterGroupId, string $liveFilterEventId) {
         list($data_content, $num_records_returned) = $this->doExtendedReport($export_format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId, $original_doc_id, $csv_delimiter, $decimal_character); 
 
+        if (empty($data_content) && $num_records_returned===0) return $original_doc_id; // original export is empty and hence so is reshaped, don't generate new empty file
+
         $sql = "select docs_name from redcap_docs where docs_id = ?";
         $q = $this->module->query($sql, [$original_doc_id]);
         $csv_filename = $q->fetch_assoc($q)['docs_name'];
@@ -1308,6 +1310,8 @@ class Report
 
         $csv_array = \FileManager::readCSV($temp_copy, null, 'auto'); // auto-detect delimiter from original doc
 
+        if (empty($csv_array)) return array();
+        
         // convert to assoc array with field names as headers, not labels (which may not be unique, e.g. "Complete?")
         $csv_array_assoc = array(); //\FileManager::csvToAssociativeArray($csv_array);
 		$header_row = array_shift($csv_array);
@@ -1324,8 +1328,6 @@ class Report
             $csv_array_assoc[] = $assoc;
 		}
 
-        if (empty($csv_array_assoc)) throw new \Exception('Failed to read standard export file');
-        
         $pk_field = \REDCap::getRecordIdField();
         $pk_field_index = array_search($pk_field, $this->report_attr['fields']);
 
