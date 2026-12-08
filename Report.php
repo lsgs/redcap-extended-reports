@@ -818,13 +818,21 @@ class Report
             $user_rights = $this->module::getUserRights(USERID)[USERID]; // patched version of REDCap::getUserRights()
         }
         $isPublicReport = \DataExport::isPublicReport();
+        $this->readReportAttr($this->report_id);
 
         if (is_null($doc_id)) {
             // no doc_id provided - read unreshaped data
             $report_data = self::getReport($this->report_id, $format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId); // note \REDCap::getReport() does not work for superusers when impersonating
         } else {
-            // doc_id provided - read export data from file and convert to 'array' return format
-            $report_data = $this->getReportDataFromFile($doc_id, $format);
+            $pk_field = \REDCap::getRecordIdField();
+            $pk_field_index = array_search($pk_field, $this->report_attr['fields']);
+            if ($pk_field_index===false) {
+                // can't reshape to row-per-record from csv files that do not contain record id field
+                $report_data = self::getReport($this->report_id, $format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId);
+            } else {
+                // doc_id provided - read export data from file and convert to 'array' return format
+                $report_data = $this->getReportDataFromFile($doc_id, $format);
+            }
         }
         // work our what our reshaped colmns are and thereby the way to reference the report data array for each reshaped row
         $headers = $params = array();
@@ -1318,10 +1326,8 @@ class Report
 
         if (empty($csv_array_assoc)) throw new \Exception('Failed to read standard export file');
         
-        $this->readReportAttr($this->report_id);
-        
-        $row_keys = array_keys($csv_array_assoc[0]);
-        $pk_field = $row_keys[0];
+        $pk_field = \REDCap::getRecordIdField();
+        $pk_field_index = array_search($pk_field, $this->report_attr['fields']);
 
         if ($export_format==='csvlabels') {
             $is_raw = false;
@@ -1329,7 +1335,7 @@ class Report
             $instrument_key = 'Repeat Instrument';
             $instance_key = 'Repeat Instance';
             $cb_separator = '(choice=';
-            $events = array_flip(\REDCap::getEventNames(false, false, null));
+            $events = ($Proj->longitudinal) ? array_flip(\REDCap::getEventNames(false, false, null)) : null;
             $forms = array();
             foreach ($Proj->metadata as $field) {
                 if (!empty($field['form_menu_description'])) {
@@ -1344,10 +1350,11 @@ class Report
             $cb_separator = '___';
         }
         
-        foreach ($csv_array_assoc as $row) {
-            $this_record = $row[$pk_field];
+        foreach ($csv_array_assoc as $idx => $row) {
+            $this_record = array_values($row)[$pk_field_index];
 
-            if (isset($row[$event_key])) {
+            if (isset($row[$event_key])) { 
+                // longitudinal
                 if ($is_raw) {
                     $this_event_id = \REDCap::getEventIdFromUniqueEvent($row[$event_key]);
                 } else {
@@ -1371,30 +1378,34 @@ class Report
                 }
             }
 
-            if (isset($row[$instance_key]) && $row[$instance_key] > 0) {
-                $this_repeat_instrument = $row[$instrument_key];
-                $this_repeat_instance = $row[$instance_key];
+            $this_repeat_instrument = null;
+            $this_repeat_instance = null;
+            if (isset($row[$instance_key])) {
+                if ($row[$instance_key] > 0) {
+                    $this_repeat_instance = $row[$instance_key];
+                    if ($is_raw) {
+                        $this_repeat_instrument = $row[$instrument_key];
+                    } else {
+                        $this_repeat_instrument = $forms[$row[$instrument_key]];
+                    }
+                }
                 unset($row[$instrument_key]);
                 unset($row[$instance_key]);
-
-                // make data row always with field names even for csvlabels export (nb. can't just look field names from labels because labels not necessarily unique)
-                $this_row_fields = array_values($this->report_attr['fields']);
-                $this_row_values = array_values($row);
-                $this_row = array_combine($this_row_fields, $this_row_values);
-
-                $return_array[$this_record]['repeat_instances'][$this_event_id][$this_repeat_instrument][$this_repeat_instance] = $this_row;
-
+            }
+            
+            $this_row = array();
+            if ($is_raw) {
+                $this_row = $row;
             } else {
-                if (isset($row[$instance_key])) {
-                    unset($row[$instrument_key]);
-                    unset($row[$instance_key]);
+                foreach ($this->report_attr['fields'] as $fidx => $field_name) {
+                    if ($fidx >= count($row)) break; // quit once reached fields only used for filter/sort
+                    $this_row[$field_name] = array_values($row)[$fidx]; 
                 }
-
-                // make data row always with field names even for csvlabels export (nb. can't just look field names from labels because labels not necessarily unique)
-                $this_row_fields = array_values($this->report_attr['fields']);
-                $this_row_values = array_values($row);
-                $this_row = array_combine($this_row_fields, $this_row_values);
-
+            }
+            
+            if (!empty($this_repeat_instance)) {
+                $return_array[$this_record]['repeat_instances'][$this_event_id][$this_repeat_instrument][$this_repeat_instance] = $this_row;
+            } else {
                 $return_array[$this_record][$this_event_id] = $this_row;
             }
         }

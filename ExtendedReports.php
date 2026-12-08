@@ -262,7 +262,7 @@ class ExtendedReports extends AbstractExternalModule
                 module.original_doc_id = null;
                 module.download_link = null;
                 module.send_it_tr = null;
-                module.spinner = '<i id="em-extrpt-spinner" class="fa-solid fa-spinner fa-spin fs24" title="Applying extended report options></i>';
+                module.spinner = '<i id="em-extrpt-spinner" class="fa-solid fa-spinner fa-spin fs24" title="Applying extended report options"></i>';
 
                 module.download_dialog_open = function() {
                     module.export_format = $('input[name="export_format"]:checked').val();
@@ -370,6 +370,7 @@ class ExtendedReports extends AbstractExternalModule
 
             return $report->convertExportFile($doc_id, $export_format, $csvDelimiter, $decimalCharacter, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId); 
         } catch (\Throwable $th) {
+            $this->log($th->getMessage().PHP_EOL.$th->getTraceAsString());
             return $th->getMessage();
         }
     }
