@@ -828,8 +828,9 @@ class Report
         } else {
             $pk_field = \REDCap::getRecordIdField();
             $pk_field_index = array_search($pk_field, $this->report_attr['fields']);
-            if ($pk_field_index===false) {
-                // can't reshape to row-per-record from csv files that do not contain record id field
+            if ($pk_field_index===false || (!is_null($this->reshape_instance) && $this->report_attr['report_display_include_repeating_fields'] == 0)) {
+                // can't reshape to row-per-record from csv files that do not contain record id field or redcap_repeat_instrument/instance columns
+                // have to rerun the report from scratch (which takes longer than just re-obtaining report data from csv file)
                 $report_data = self::getReport($this->report_id, $format, $liveFilterLogic, $liveFilterGroupId, $liveFilterEventId);
             } else {
                 // doc_id provided - read export data from file and convert to 'array' return format
@@ -1954,6 +1955,10 @@ class Report
         
         $sql = "select label from redcap_web_service_cache where project_id=? and service=? and category=? and `value`=?";
         $q = $this->module->query($sql, [PROJECT_ID, $service, $category, $val]);
+
+        if ($q->num_rows === 0) {
+            return \REDCap::filterHtml($val); // no cached label found e.g. because $val is label already
+        }
         $r = db_fetch_assoc($q);
         $cachedLabel = $r["label"] ?? '';
 

@@ -671,6 +671,10 @@ class ExtendedReports extends AbstractExternalModule
 
         $this->log("save report id $report_id", $this->escape(array_merge(['is-new'=>!$hasEMConfig], (is_null($rpt))?$this->escape($_POST):$rpt)));
         
+        if (array_key_exists('rpt-reshape-instance', $_POST) && !empty($_POST['rpt-reshape-instance'])) {
+            // ensure that the option for including redcap_repeat_instrument/instance is "on" for instance-reshaped reports
+            $_POST['report_display_include_repeating_fields'] = 'on';
+        }
         return null;
     }
 
